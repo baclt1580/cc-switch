@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -22,6 +22,7 @@ import type {
 import {
   providerPresets,
   type ProviderPreset,
+  WHATSAPI_PROVIDER_NAME,
 } from "@/config/claudeProviderPresets";
 import {
   codexProviderPresets,
@@ -124,6 +125,21 @@ type PresetEntry = {
     | OpenCodeProviderPreset
     | OpenClawProviderPreset
     | HermesProviderPreset;
+};
+
+export const getDefaultPresetId = (
+  appId: AppId,
+  entries: PresetEntry[],
+): string | null => {
+  if (appId !== "claude" && appId !== "codex") {
+    return "custom";
+  }
+
+  const whatsapiPreset = entries.find(
+    (entry) => entry.preset.name === WHATSAPI_PROVIDER_NAME,
+  );
+
+  return whatsapiPreset?.id ?? "custom";
 };
 
 const codexApiFormatFromWireApi = (
@@ -265,6 +281,46 @@ function ProviderFormFull({
   const showCommonConfigNotice =
     settingsData != null && settingsData.commonConfigConfirmed !== true;
 
+  const presetEntries = useMemo(() => {
+    if (appId === "codex") {
+      return codexProviderPresets.map<PresetEntry>((preset, index) => ({
+        id: `codex-${index}`,
+        preset,
+      }));
+    } else if (appId === "gemini") {
+      return geminiProviderPresets.map<PresetEntry>((preset, index) => ({
+        id: `gemini-${index}`,
+        preset,
+      }));
+    } else if (appId === "opencode") {
+      return opencodeProviderPresets.map<PresetEntry>((preset, index) => ({
+        id: `opencode-${index}`,
+        preset,
+      }));
+    } else if (appId === "openclaw") {
+      return openclawProviderPresets.map<PresetEntry>((preset, index) => ({
+        id: `openclaw-${index}`,
+        preset,
+      }));
+    } else if (appId === "hermes") {
+      return hermesProviderPresets.map<PresetEntry>((preset, index) => ({
+        id: `hermes-${index}`,
+        preset,
+      }));
+    }
+    return providerPresets
+      .filter((p) => !p.hidden)
+      .map<PresetEntry>((preset, index) => ({
+        id: `claude-${index}`,
+        preset,
+      }));
+  }, [appId]);
+
+  const defaultPresetId = useMemo(
+    () => (initialData ? null : getDefaultPresetId(appId, presetEntries)),
+    [appId, initialData, presetEntries],
+  );
+
   const handleCommonConfigConfirm = async () => {
     try {
       if (settingsData) {
@@ -278,7 +334,7 @@ function ProviderFormFull({
   };
 
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(
-    initialData ? null : "custom",
+    defaultPresetId,
   );
   const [activePreset, setActivePreset] = useState<{
     id: string;
@@ -287,6 +343,7 @@ function ProviderFormFull({
     partnerPromotionKey?: string;
     suggestedDefaults?: OpenClawSuggestedDefaults;
   } | null>(null);
+  const appliedDefaultPresetRef = useRef<string | null>(null);
   const [isEndpointModalOpen, setIsEndpointModalOpen] = useState(false);
   const [isCodexEndpointModalOpen, setIsCodexEndpointModalOpen] =
     useState(false);
@@ -334,7 +391,8 @@ function ProviderFormFull({
   const isAnyOmoCategory = isOmoCategory || isOmoSlimCategory;
 
   useEffect(() => {
-    setSelectedPresetId(initialData ? null : "custom");
+    appliedDefaultPresetRef.current = null;
+    setSelectedPresetId(defaultPresetId);
     setActivePreset(null);
 
     if (!initialData) {
@@ -356,7 +414,7 @@ function ProviderFormFull({
     });
     setCodexChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
     setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
-  }, [appId, initialData, supportsFullUrl]);
+  }, [appId, defaultPresetId, initialData, supportsFullUrl]);
 
   const defaultValues: ProviderFormData = useMemo(
     () => ({
@@ -605,41 +663,6 @@ function ProviderFormFull({
     }),
     [t],
   );
-
-  const presetEntries = useMemo(() => {
-    if (appId === "codex") {
-      return codexProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `codex-${index}`,
-        preset,
-      }));
-    } else if (appId === "gemini") {
-      return geminiProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `gemini-${index}`,
-        preset,
-      }));
-    } else if (appId === "opencode") {
-      return opencodeProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `opencode-${index}`,
-        preset,
-      }));
-    } else if (appId === "openclaw") {
-      return openclawProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `openclaw-${index}`,
-        preset,
-      }));
-    } else if (appId === "hermes") {
-      return hermesProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `hermes-${index}`,
-        preset,
-      }));
-    }
-    return providerPresets
-      .filter((p) => !p.hidden)
-      .map<PresetEntry>((preset, index) => ({
-        id: `claude-${index}`,
-        preset,
-      }));
-  }, [appId]);
 
   const {
     templateValues,
@@ -1524,107 +1547,177 @@ function ProviderFormFull({
     initialData,
   });
 
-  const handlePresetChange = (value: string) => {
-    setSelectedPresetId(value);
-    if (value === "custom") {
-      setActivePreset(null);
-      form.reset(defaultValues);
+  const handlePresetChange = useCallback(
+    (value: string) => {
+      setSelectedPresetId(value);
+      if (value === "custom") {
+        setActivePreset(null);
+        form.reset(defaultValues);
+
+        if (appId === "codex") {
+          const template = getCodexCustomTemplate();
+          resetCodexConfig(template.auth, template.config);
+          setCodexChatReasoning({});
+          setLocalCodexApiFormat(
+            codexApiFormatFromWireApi(extractCodexWireApi(template.config)) ??
+              "openai_responses",
+          );
+        }
+        if (appId === "gemini") {
+          resetGeminiConfig({}, {});
+        }
+        if (appId === "opencode") {
+          opencodeForm.resetOpencodeState();
+          omoDraft.resetOmoDraftState();
+        }
+        // OpenClaw 自定义模式：重置为空配置
+        if (appId === "openclaw") {
+          openclawForm.resetOpenclawState();
+        }
+        if (appId === "hermes") {
+          hermesForm.resetHermesState();
+        }
+        return;
+      }
+
+      const entry = presetEntries.find((item) => item.id === value);
+      if (!entry) {
+        return;
+      }
+
+      setActivePreset({
+        id: value,
+        category: entry.preset.category,
+        isPartner: entry.preset.isPartner,
+        partnerPromotionKey: entry.preset.partnerPromotionKey,
+      });
 
       if (appId === "codex") {
-        const template = getCodexCustomTemplate();
-        resetCodexConfig(template.auth, template.config);
-        setCodexChatReasoning({});
+        const preset = entry.preset as CodexProviderPreset;
+        const auth = preset.auth ?? {};
+        const config = preset.config ?? "";
+
+        resetCodexConfig(auth, config, preset.modelCatalog ?? []);
+        setCodexChatReasoning(preset.codexChatReasoning ?? {});
         setLocalCodexApiFormat(
-          codexApiFormatFromWireApi(extractCodexWireApi(template.config)) ??
+          preset.apiFormat ??
+            codexApiFormatFromWireApi(extractCodexWireApi(config)) ??
             "openai_responses",
         );
-      }
-      if (appId === "gemini") {
-        resetGeminiConfig({}, {});
-      }
-      if (appId === "opencode") {
-        opencodeForm.resetOpencodeState();
-        omoDraft.resetOmoDraftState();
-      }
-      // OpenClaw 自定义模式：重置为空配置
-      if (appId === "openclaw") {
-        openclawForm.resetOpenclawState();
-      }
-      if (appId === "hermes") {
-        hermesForm.resetHermesState();
-      }
-      return;
-    }
 
-    const entry = presetEntries.find((item) => item.id === value);
-    if (!entry) {
-      return;
-    }
-
-    setActivePreset({
-      id: value,
-      category: entry.preset.category,
-      isPartner: entry.preset.isPartner,
-      partnerPromotionKey: entry.preset.partnerPromotionKey,
-    });
-
-    if (appId === "codex") {
-      const preset = entry.preset as CodexProviderPreset;
-      const auth = preset.auth ?? {};
-      const config = preset.config ?? "";
-
-      resetCodexConfig(auth, config, preset.modelCatalog ?? []);
-      setCodexChatReasoning(preset.codexChatReasoning ?? {});
-      setLocalCodexApiFormat(
-        preset.apiFormat ??
-          codexApiFormatFromWireApi(extractCodexWireApi(config)) ??
-          "openai_responses",
-      );
-
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify({ auth, config }, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
-      return;
-    }
-
-    if (appId === "gemini") {
-      const preset = entry.preset as GeminiProviderPreset;
-      const env = (preset.settingsConfig as any)?.env ?? {};
-      const config = (preset.settingsConfig as any)?.config ?? {};
-
-      resetGeminiConfig(env, config);
-
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify(preset.settingsConfig, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
-      return;
-    }
-
-    if (appId === "opencode") {
-      const preset = entry.preset as OpenCodeProviderPreset;
-      const config = preset.settingsConfig;
-
-      if (preset.category === "omo" || preset.category === "omo-slim") {
-        omoDraft.resetOmoDraftState();
         form.reset({
-          name: preset.category === "omo" ? "OMO" : "OMO Slim",
+          name: preset.nameKey ? t(preset.nameKey) : preset.name,
           websiteUrl: preset.websiteUrl ?? "",
-          settingsConfig: JSON.stringify({}, null, 2),
+          settingsConfig: JSON.stringify({ auth, config }, null, 2),
           icon: preset.icon ?? "",
           iconColor: preset.iconColor ?? "",
         });
         return;
       }
 
-      opencodeForm.resetOpencodeState(config);
+      if (appId === "gemini") {
+        const preset = entry.preset as GeminiProviderPreset;
+        const env = (preset.settingsConfig as any)?.env ?? {};
+        const config = (preset.settingsConfig as any)?.config ?? {};
+
+        resetGeminiConfig(env, config);
+
+        form.reset({
+          name: preset.nameKey ? t(preset.nameKey) : preset.name,
+          websiteUrl: preset.websiteUrl ?? "",
+          settingsConfig: JSON.stringify(preset.settingsConfig, null, 2),
+          icon: preset.icon ?? "",
+          iconColor: preset.iconColor ?? "",
+        });
+        return;
+      }
+
+      if (appId === "opencode") {
+        const preset = entry.preset as OpenCodeProviderPreset;
+        const config = preset.settingsConfig;
+
+        if (preset.category === "omo" || preset.category === "omo-slim") {
+          omoDraft.resetOmoDraftState();
+          form.reset({
+            name: preset.category === "omo" ? "OMO" : "OMO Slim",
+            websiteUrl: preset.websiteUrl ?? "",
+            settingsConfig: JSON.stringify({}, null, 2),
+            icon: preset.icon ?? "",
+            iconColor: preset.iconColor ?? "",
+          });
+          return;
+        }
+
+        opencodeForm.resetOpencodeState(config);
+
+        form.reset({
+          name: preset.nameKey ? t(preset.nameKey) : preset.name,
+          websiteUrl: preset.websiteUrl ?? "",
+          settingsConfig: JSON.stringify(config, null, 2),
+          icon: preset.icon ?? "",
+          iconColor: preset.iconColor ?? "",
+        });
+        return;
+      }
+
+      // OpenClaw preset handling
+      if (appId === "openclaw") {
+        const preset = entry.preset as OpenClawProviderPreset;
+        const config = preset.settingsConfig;
+
+        // Update activePreset with suggestedDefaults for OpenClaw
+        setActivePreset({
+          id: value,
+          category: preset.category,
+          isPartner: preset.isPartner,
+          partnerPromotionKey: preset.partnerPromotionKey,
+          suggestedDefaults: preset.suggestedDefaults,
+        });
+
+        openclawForm.resetOpenclawState(config);
+
+        // Update form fields
+        form.reset({
+          name: preset.nameKey ? t(preset.nameKey) : preset.name,
+          websiteUrl: preset.websiteUrl ?? "",
+          settingsConfig: JSON.stringify(config, null, 2),
+          icon: preset.icon ?? "",
+          iconColor: preset.iconColor ?? "",
+        });
+        return;
+      }
+
+      // Hermes preset handling
+      if (appId === "hermes") {
+        const preset = entry.preset as HermesProviderPreset;
+        const config = preset.settingsConfig;
+
+        hermesForm.resetHermesState(config);
+
+        form.reset({
+          name: preset.nameKey ? t(preset.nameKey) : preset.name,
+          websiteUrl: preset.websiteUrl ?? "",
+          settingsConfig: JSON.stringify(config, null, 2),
+          icon: preset.icon ?? "",
+          iconColor: preset.iconColor ?? "",
+        });
+        return;
+      }
+
+      const preset = entry.preset as ProviderPreset;
+      const config = applyTemplateValues(
+        preset.settingsConfig,
+        preset.templateValues,
+      );
+
+      if (preset.apiFormat) {
+        setLocalApiFormat(preset.apiFormat);
+      } else {
+        setLocalApiFormat("anthropic");
+      }
+
+      setLocalApiKeyField(preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
+      setLocalIsFullUrl(false);
 
       form.reset({
         name: preset.nameKey ? t(preset.nameKey) : preset.name,
@@ -1633,76 +1726,41 @@ function ProviderFormFull({
         icon: preset.icon ?? "",
         iconColor: preset.iconColor ?? "",
       });
+    },
+    [
+      appId,
+      defaultValues,
+      form,
+      handleSettingsConfigChange,
+      hermesForm,
+      omoDraft,
+      openclawForm,
+      opencodeForm,
+      presetEntries,
+      resetCodexConfig,
+      resetGeminiConfig,
+      setCodexChatReasoning,
+      setLocalApiFormat,
+      setLocalApiKeyField,
+      setLocalCodexApiFormat,
+      setLocalIsFullUrl,
+      t,
+    ],
+  );
+
+  useEffect(() => {
+    if (initialData || !defaultPresetId || defaultPresetId === "custom") {
       return;
     }
 
-    // OpenClaw preset handling
-    if (appId === "openclaw") {
-      const preset = entry.preset as OpenClawProviderPreset;
-      const config = preset.settingsConfig;
-
-      // Update activePreset with suggestedDefaults for OpenClaw
-      setActivePreset({
-        id: value,
-        category: preset.category,
-        isPartner: preset.isPartner,
-        partnerPromotionKey: preset.partnerPromotionKey,
-        suggestedDefaults: preset.suggestedDefaults,
-      });
-
-      openclawForm.resetOpenclawState(config);
-
-      // Update form fields
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify(config, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
+    const defaultPresetKey = `${appId}:${defaultPresetId}`;
+    if (appliedDefaultPresetRef.current === defaultPresetKey) {
       return;
     }
 
-    // Hermes preset handling
-    if (appId === "hermes") {
-      const preset = entry.preset as HermesProviderPreset;
-      const config = preset.settingsConfig;
-
-      hermesForm.resetHermesState(config);
-
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify(config, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
-      return;
-    }
-
-    const preset = entry.preset as ProviderPreset;
-    const config = applyTemplateValues(
-      preset.settingsConfig,
-      preset.templateValues,
-    );
-
-    if (preset.apiFormat) {
-      setLocalApiFormat(preset.apiFormat);
-    } else {
-      setLocalApiFormat("anthropic");
-    }
-
-    setLocalApiKeyField(preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
-    setLocalIsFullUrl(false);
-
-    form.reset({
-      name: preset.nameKey ? t(preset.nameKey) : preset.name,
-      websiteUrl: preset.websiteUrl ?? "",
-      settingsConfig: JSON.stringify(config, null, 2),
-      icon: preset.icon ?? "",
-      iconColor: preset.iconColor ?? "",
-    });
-  };
+    appliedDefaultPresetRef.current = defaultPresetKey;
+    handlePresetChange(defaultPresetId);
+  }, [appId, defaultPresetId, handlePresetChange, initialData]);
 
   const settingsConfigErrorField = (
     <FormField
